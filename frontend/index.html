@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mega AI Dashboard</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .token-stream {
+            font-family: 'Courier New', Courier, monospace;
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-gray-100 min-h-screen font-sans">
+    <div class="container mx-auto px-4 py-8">
+        <header class="mb-8 border-b border-gray-700 pb-4">
+            <h1 class="text-3xl font-bold text-blue-400">Mega AI Multi-Agent System</h1>
+            <p class="text-gray-400">Real-time Orchestration & Observability</p>
+        </header>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+            <!-- Query Section -->
+            <div class="lg:col-span-1">
+                <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700">
+                    <h2 class="text-xl font-semibold mb-4 text-gray-200">Submit Query</h2>
+                    <textarea id="queryInput" rows="4" class="w-full bg-gray-700 border border-gray-600 rounded p-3 text-white focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="Ask anything..."></textarea>
+                    <button id="submitBtn" class="mt-4 w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded transition duration-200">Execute</button>
+                    
+                    <div id="statusInfo" class="mt-6 hidden">
+                        <div class="flex items-center justify-between mb-2">
+                            <span class="text-sm font-medium text-gray-400">Job ID:</span>
+                            <span id="jobIdDisplay" class="text-sm text-blue-300"></span>
+                        </div>
+                        <div class="flex items-center justify-between mb-2">
+                            <span class="text-sm font-medium text-gray-400">Status:</span>
+                            <span id="statusDisplay" class="text-sm px-2 py-1 rounded bg-blue-900 text-blue-200">Initializing...</span>
+                        </div>
+                        <div class="mt-4">
+                            <span class="text-sm font-medium text-gray-400">Budget Remaining:</span>
+                            <div class="w-full bg-gray-700 rounded-full h-2.5 mt-1">
+                                <div id="budgetBar" class="bg-blue-500 h-2.5 rounded-full" style="width: 100%"></div>
+                            </div>
+                            <span id="budgetText" class="text-xs text-gray-500 mt-1 block text-right">100,000 tokens</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Execution Trace -->
+            <div class="lg:col-span-2">
+                <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700 flex flex-col h-[600px]">
+                    <h2 class="text-xl font-semibold mb-4 text-gray-200">Execution Trace</h2>
+                    <div id="traceOutput" class="flex-grow overflow-y-auto space-y-4 pr-2">
+                        <!-- Events will be appended here -->
+                        <div class="text-gray-500 italic">Submit a query to see the agent orchestration...</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Result Section -->
+        <div class="mt-8">
+            <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700">
+                <h2 class="text-xl font-semibold mb-4 text-gray-200">Final Answer</h2>
+                <div id="finalAnswer" class="token-stream whitespace-pre-wrap p-4 bg-gray-900 rounded border border-gray-700 min-h-[100px] text-gray-300">
+                    <span class="text-gray-600 italic">Awaiting synthesis...</span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const queryInput = document.getElementById('queryInput');
+        const submitBtn = document.getElementById('submitBtn');
+        const traceOutput = document.getElementById('traceOutput');
+        const finalAnswer = document.getElementById('finalAnswer');
+        const statusInfo = document.getElementById('statusInfo');
+        const jobIdDisplay = document.getElementById('jobIdDisplay');
+        const statusDisplay = document.getElementById('statusDisplay');
+        const budgetBar = document.getElementById('budgetBar');
+        const budgetText = document.getElementById('budgetText');
+
+        let eventSource = null;
+
+        submitBtn.addEventListener('click', async () => {
+            const query = queryInput.value.trim();
+            if (!query) return;
+
+            // Reset UI
+            traceOutput.innerHTML = '';
+            finalAnswer.innerHTML = '<span class="text-gray-600 italic">Processing...</span>';
+            statusInfo.classList.remove('hidden');
+            submitBtn.disabled = true;
+            submitBtn.classList.add('opacity-50');
+
+            try {
+                // Using fetch with ReadableStream for POST SSE (simulated via manual reader or just handling the response)
+                // However, since FastAPI StreamingResponse works well with Fetch + ReadableStream
+                const response = await fetch('/query', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ query })
+                });
+
+                const reader = response.body.getReader();
+                const decoder = new TextDecoder();
+                let buffer = '';
+
+                while (true) {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+                    
+                    buffer += decoder.decode(value, { stream: true });
+                    const lines = buffer.split('\n');
+                    buffer = lines.pop();
+
+                    for (const line of lines) {
+                        if (line.startsWith('data: ')) {
+                            const data = JSON.parse(line.substring(6));
+                            handleSSEEvent(data);
+                        }
+                    }
+                }
+
+            } catch (err) {
+                console.error(err);
+                alert('Error submitting query');
+                submitBtn.disabled = false;
+                submitBtn.classList.remove('opacity-50');
+            }
+        });
+
+        let currentAgentOutput = '';
+
+        function handleSSEEvent(data) {
+            if (data.event === 'queued') {
+                jobIdDisplay.textContent = data.job_id;
+                statusDisplay.textContent = 'Queued';
+                addTraceEvent('system', 'Job enqueued to worker', 'info');
+            } else if (data.event === 'started') {
+                statusDisplay.textContent = 'Running';
+                addTraceEvent('system', 'Job started', 'info');
+            } else if (data.event === 'agent_writing') {
+                addTraceEvent(data.agent, `Generating response...`, 'writing');
+                currentAgentOutput = '';
+            } else if (data.event === 'token') {
+                currentAgentOutput += data.token;
+                // Optionally update a live view of the token stream
+                const writingEvent = traceOutput.querySelector('.event-writing');
+                if (writingEvent) {
+                    writingEvent.querySelector('.token-content').textContent = currentAgentOutput;
+                }
+            } else if (data.event === 'node_complete') {
+                // Remove the "writing" placeholder if any
+                const writingEvent = traceOutput.querySelector('.event-writing');
+                if (writingEvent) writingEvent.remove();
+
+                const agent = data.agent;
+                addTraceEvent(agent, `Completed ${agent} node`, 'success');
+                
+                if (data.tool_calls) {
+                    addTraceEvent(agent, `Tool Call: ${data.tool_calls.tool}`, 'tool', data.tool_calls);
+                }
+
+                if (data.budget_remaining !== undefined) {
+                    updateBudget(data.budget_remaining);
+                }
+            } else if (data.event === 'completed') {
+                statusDisplay.textContent = 'Completed';
+                statusDisplay.className = 'text-sm px-2 py-1 rounded bg-green-900 text-green-200';
+                submitBtn.disabled = false;
+                submitBtn.classList.remove('opacity-50');
+                
+                fetchResult(jobIdDisplay.textContent);
+            } else if (data.event === 'error') {
+                addTraceEvent('error', data.message, 'error');
+                statusDisplay.textContent = 'Error';
+                statusDisplay.className = 'text-sm px-2 py-1 rounded bg-red-900 text-red-200';
+                submitBtn.disabled = false;
+                submitBtn.classList.remove('opacity-50');
+            }
+        }
+
+        function addTraceEvent(agent, message, type, details = null) {
+            const div = document.createElement('div');
+            const isWriting = type === 'writing';
+            div.className = `p-3 rounded border ${getEventClass(type)} ${isWriting ? 'event-writing' : ''}`;
+            
+            let content = `
+                <div class="flex items-center justify-between mb-1">
+                    <span class="font-bold uppercase text-xs">${agent}</span>
+                    <span class="text-[10px] opacity-70">${new Date().toLocaleTimeString()}</span>
+                </div>
+                <div class="text-sm ${isWriting ? 'token-content italic' : ''}">${message}</div>
+            `;
+
+            if (details) {
+                content += `
+                    <div class="mt-2 text-[10px] bg-black bg-opacity-30 p-2 rounded overflow-x-auto">
+                        <pre>${JSON.stringify(details, null, 2)}</pre>
+                    </div>
+                `;
+            }
+
+            div.innerHTML = content;
+            traceOutput.appendChild(div);
+            traceOutput.scrollTop = traceOutput.scrollHeight;
+        }
+
+        function getEventClass(type) {
+            switch(type) {
+                case 'info': return 'bg-gray-700 border-gray-600 text-gray-300';
+                case 'success': return 'bg-blue-900 bg-opacity-30 border-blue-800 text-blue-200';
+                case 'tool': return 'bg-purple-900 bg-opacity-30 border-purple-800 text-purple-200';
+                case 'error': return 'bg-red-900 bg-opacity-30 border-red-800 text-red-200';
+                case 'writing': return 'bg-gray-800 border-dashed border-gray-600 text-gray-400';
+                default: return 'bg-gray-700 border-gray-600 text-gray-300';
+            }
+        }
+
+        function updateBudget(remaining) {
+            const total = 100000;
+            const percentage = (remaining / total) * 100;
+            budgetBar.style.width = `${percentage}%`;
+            budgetText.textContent = `${remaining.toLocaleString()} tokens`;
+            
+            if (percentage < 20) budgetBar.className = 'bg-red-500 h-2.5 rounded-full';
+            else if (percentage < 50) budgetBar.className = 'bg-yellow-500 h-2.5 rounded-full';
+            else budgetBar.className = 'bg-blue-500 h-2.5 rounded-full';
+        }
+
+        async function fetchResult(jobId) {
+            try {
+                const response = await fetch(`/trace/${jobId}`);
+                const data = await response.json();
+                
+                // Find synthesis node in trace
+                const synthesis = data.trace.find(t => t.agent_id === 'synthesis');
+                if (synthesis && synthesis.content && synthesis.content.last_action) {
+                    finalAnswer.textContent = synthesis.content.last_action.output || synthesis.content.last_action;
+                } else {
+                    // Fallback to searching for final_answer in payloads
+                    const lastEvent = data.trace[data.trace.length - 1];
+                    if (lastEvent && lastEvent.content) {
+                        finalAnswer.textContent = "Processing complete. See trace for details.";
+                    }
+                }
+            } catch (err) {
+                console.error('Error fetching result:', err);
+            }
+        }
+    </script>
+</body>
+</html>
